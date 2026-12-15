@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: locator-bot
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: WEBAPP_URL
+        sync: false
+      - key: OSM_CONTACT
+        sync: false
+      - key: WEBHOOK_SEED
+        generateValue: true
