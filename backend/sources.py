@@ -196,14 +196,16 @@ def merge_places(rows, city):
             continue
         seen.add(row["id"])
         name = normalized(row["name"])
-        addr = normalized(row["address"])
-        address_key = (name, addr) if name and addr and addr != normalized(city["name"]) else None
+        # A street alone is ambiguous. Keep house suffixes and separators such as 1/2 vs 12.
+        addr = re.sub(r"[^\w/-]+", "", row["address"].casefold().replace("ё", "е"))
+        address_key = (
+            (name, addr)
+            if name and re.search(r"\d", addr) and row["address"] != city["name"]
+            else None
+        )
         match = addresses.get(address_key)
         point = row.get("lat"), row.get("lon")
         known = all(v is not None for v in point)
-        if match and known and match.get("lat") is not None and match.get("lon") is not None:
-            if abs(match["lat"] - point[0]) > 0.002 or abs(match["lon"] - point[1]) > 0.003:
-                match = None
         if match is None and known and name:
             for other in coords.get(name, []):
                 if (
@@ -352,7 +354,7 @@ class Sources:
     async def places(self, city, query):
         data = overpass_query(city, query)
         key = (
-            "places-v3:"
+            "places-v4:"
             + hashlib.sha256(
                 f"{city['id']}:{query.category}:{query.limit}:{data}:{self.cfg.overture}".encode()
             ).hexdigest()

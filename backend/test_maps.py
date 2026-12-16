@@ -156,6 +156,21 @@ class MapsTests(unittest.IsolatedAsyncioTestCase):
         branch = dict(osm, id="node/3", lon=49.9)
         self.assertEqual(len(merge_places([osm, branch], CITY)), 2)
 
+    async def test_same_address_different_coordinates(self):
+        first = company(
+            {
+                "type": "node",
+                "id": 9,
+                "lat": 55.6,
+                "lon": 49.11,
+                "tags": {"name": "A", "addr:full": "Казань, Мира 1/2"},
+            },
+            CITY,
+        )
+        shifted = dict(first, id="node/10", lon=49.12)
+        other = dict(shifted, id="node/11", address="Казань, Мира 12", lon=49.13)
+        self.assertEqual(len(merge_places([first, shifted, other], CITY)), 2)
+
     async def test_bad_range_rejected_and_osm_still_works(self):
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda req: httpx.Response(200))
