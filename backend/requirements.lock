@@ -21,7 +21,9 @@ idna==3.22
 lxml==6.2.1
 magic-filter==1.0.12
 multidict==7.3.0
+numpy==2.3.4
 openpyxl==3.1.5
+pyarrow==21.0.0
 opentelemetry-api==1.46.1
 primp==2.0.2
 propcache==0.5.4

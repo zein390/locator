@@ -24,6 +24,7 @@ CONFIG = Config(
     "https://test.example",
     "a" * 36,
     db=":memory:",
+    overture=False,
 )
 
 
@@ -275,10 +276,11 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry(self):
         self.app.state.bot.send_document.side_effect = [OSError(), None, None]
-        url = await self.begin(only_missing=False)
+        url = await self.begin(only_missing=False, limit=3)
         job = await self.finish(url)
         self.assertEqual(job["undelivered"], ["xlsx"])
-        self.assertEqual(job["rows"][0]["site"], "https://example.org")
+        self.assertEqual(job["rows"][0]["phone"], "+7000")
+        self.assertIn("https://example.org", [row["site"] for row in job["rows"]])
         self.assertFalse((await self.http.post(url + "/retry", json={})).json()["undelivered"])
         self.assertEqual(self.app.state.bot.send_document.await_count, 3)
 

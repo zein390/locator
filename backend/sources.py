@@ -1,14 +1,30 @@
 import asyncio
 import hashlib
+import logging
 import re
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 from config import Config
 from duckduckgo_search import DDGS
 from duckduckgo_search.exceptions import RatelimitException
+from overture import Places
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# Quick city buttons. Boundaries from © OpenStreetMap contributors via Nominatim (ODbL).
+# Each entry stores the OSM relation and the S, N, W, E search limits.
+PRESETS = {
+    "Москва": (2555133, "Moscow", [55.5166840, 55.9577717, 37.2905020, 37.9674277]),
+    "Санкт-Петербург": (
+        421007,
+        "Saint Petersburg",
+        [59.7441481, 60.0907368, 30.0433427, 30.5671662],
+    ),
+    "Казань": (3437391, "Kazan", [55.6031357, 55.9307390, 48.8205846, 49.3812469]),
+    "Екатеринбург": (6564910, "Yekaterinburg", [56.5937449, 56.9826914, 60.0070815, 60.9432814]),
+    "Новосибирск": (366544, "Novosibirsk", [54.8009038, 55.1994565, 82.7511322, 83.1602273]),
+}
 
 TAGS = {
     "cafe": ['["amenity"="cafe"]'],
@@ -118,16 +134,104 @@ def company(element, city):
     )
     site = website(raw)
     phone = tags.get("contact:phone") or tags.get("phone") or tags.get("mobile", "")
+    coords = element.get("center", element)
     return dict(
         id=key,
         name=name,
         phone=phone,
         address=address,
+        email=tags.get("contact:email") or tags.get("email", ""),
+        hours=tags.get("opening_hours", ""),
+        source="OpenStreetMap",
+        provider="© OpenStreetMap contributors · ODbL",
+        lat=coords.get("lat"),
+        lon=coords.get("lon"),
         site=site,
         links=raw.strip(),
         map=f"https://www.openstreetmap.org/{key}",
         status="Сайт в OSM" if site else "Нет сайта в OSM",
     )
+
+
+def foundation_company(item, city):
+    row = item.copy()
+    street = row.pop("street")
+    site = website(row["links"])
+    row.update(
+        address=", ".join(filter(None, (city["name"], street))),
+        site=site,
+        hours="",
+        source="Overture Maps",
+        provider=f"{row['provider']} · {row['release']} · {row['license']}",
+        map=f"https://explore.overturemaps.org/#16/{row['lat']}/{row['lon']}",
+        status="Сайт указан" if site else "Сайт не указан",
+    )
+    return row
+
+
+def google_links(row):
+    target = row["name"] + ", " + row["address"]
+    url = "https://www.google.com/maps/search/?"
+    while len(url + urlencode({"api": 1, "query": target})) > 2030:
+        target = target[: len(target) * 3 // 4]
+    row["google"] = url + urlencode({"api": 1, "query": target})
+    destination = target
+    if row.get("lat") is not None and row.get("lon") is not None:
+        destination = f"{row['lat']},{row['lon']}"
+    row["route"] = "https://www.google.com/maps/dir/?" + urlencode(
+        {"api": 1, "destination": destination}
+    )
+    return row
+
+
+def normalized(value):
+    return re.sub(r"[\W_]+", "", value.casefold().replace("ё", "е"))
+
+
+def merge_places(rows, city):
+    """Keep distinct branches, but combine matching locations before filtering websites."""
+    result, seen, coords, addresses = [], set(), {}, {}
+    for row in rows:
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        name = normalized(row["name"])
+        addr = normalized(row["address"])
+        address_key = (name, addr) if name and addr and addr != normalized(city["name"]) else None
+        match = addresses.get(address_key)
+        point = row.get("lat"), row.get("lon")
+        known = all(v is not None for v in point)
+        if match and known and match.get("lat") is not None and match.get("lon") is not None:
+            if abs(match["lat"] - point[0]) > 0.002 or abs(match["lon"] - point[1]) > 0.003:
+                match = None
+        if match is None and known and name:
+            for other in coords.get(name, []):
+                if (
+                    abs(other["lat"] - point[0]) < 0.00023
+                    and abs(other["lon"] - point[1]) < 0.00034
+                ):
+                    match = other
+                    break
+        if match is None:
+            match = row.copy()
+            result.append(match)
+            if known:
+                coords.setdefault(name, []).append(match)
+        else:
+            for field in ("phone", "site", "email", "hours", "lat", "lon"):
+                if not match.get(field) and row.get(field):
+                    match[field] = row[field]
+            if match["address"] == city["name"]:
+                match["address"] = row["address"]
+            if row["source"] not in match["source"]:
+                match["source"] += " + " + row["source"]
+                match["provider"] += " / " + row["provider"]
+            match["links"] = " ".join(dict.fromkeys((match["links"] + " " + row["links"]).split()))
+        if address_key:
+            addresses[address_key] = match
+        match["status"] = "Сайт указан" if match["site"] else "Сайт не указан"
+    result.sort(key=lambda r: (not r["phone"], r["address"] == city["name"], not r["email"]))
+    return [google_links(row) for row in result]
 
 
 def match_site(rows, name, city):
@@ -188,8 +292,21 @@ class Sources:
         self.geo_lock, self.map_lock = asyncio.Lock(), asyncio.Lock()
         self.geo_gate, self.map_gate, self.ddg_gate = Gate(), Gate(), Gate()
         self.slots = asyncio.Semaphore(10)
+        self.overture = Places(self.client, self.cache) if cfg.overture else None
 
     async def cities(self, query):
+        if self.cfg.nominatim == Config.nominatim and query.title() in PRESETS:
+            name = query.title()
+            relation, alias, box = PRESETS[name]
+            city = dict(
+                id=f"relation/{relation}",
+                name=name,
+                aliases=[alias],
+                bbox=box,
+                label=f"{name}, Россия",
+            )
+            await self.cache.put(city["id"], city, 8 * 86400)
+            return [city]
         key = "geo:" + query.casefold()
         async with self.geo_lock:
             cached = await self.cache.get(key)
@@ -198,7 +315,14 @@ class Sources:
             await self.geo_gate.wait(1.1)
             response = await self.client.get(
                 self.cfg.nominatim + "/search",
-                params={"city": query, "format": "jsonv2", "limit": 7, "accept-language": "ru"},
+                params={
+                    "city": query,
+                    "format": "jsonv2",
+                    "limit": 7,
+                    "accept-language": "ru",
+                    "namedetails": 1,
+                },
+                timeout=12,
             )
             if response.status_code in (403, 429):
                 self.geo_gate.pause()
@@ -212,6 +336,13 @@ class Sources:
                     name=item["name"],
                     label=item["display_name"],
                     bbox=item["boundingbox"],
+                    aliases=list(
+                        {
+                            v
+                            for k, v in (item.get("namedetails") or {}).items()
+                            if k in {"name", "name:en", "name:ru", "official_name"} and v
+                        }
+                    ),
                 )
                 cities.append(city)
                 await self.cache.put(city["id"], city, 8 * 86400)
@@ -220,23 +351,65 @@ class Sources:
 
     async def places(self, city, query):
         data = overpass_query(city, query)
-        key = "osm:" + hashlib.sha256(data.encode()).hexdigest()
+        key = (
+            "places-v3:"
+            + hashlib.sha256(
+                f"{city['id']}:{query.category}:{query.limit}:{data}:{self.cfg.overture}".encode()
+            ).hexdigest()
+        )
         async with self.map_lock:
             cached = await self.cache.get(key)
             if cached is not None:
                 return cached
-            result = await self.fetch_map(data)
-            if result.get("remark"):
+            tasks = [asyncio.create_task(self.osm_places(data, city), name="OpenStreetMap")]
+            if self.overture:
+                tasks.append(asyncio.create_task(self.open_places(city, query), name="Overture"))
+            rows, errors = [], []
+            pending = set(tasks)
+            try:
+                while pending:
+                    grace = 10 if any(t.get_name() == "Overture" for t in pending) else 2.5
+                    done, pending = await asyncio.wait(
+                        pending,
+                        timeout=grace if rows else None,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        break
+                    for task in done:
+                        try:
+                            rows.extend(task.result())
+                        except Exception as exc:
+                            logging.warning("%s: %s", task.get_name(), type(exc).__name__)
+                            errors.append(exc)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if not rows and errors:
+                if not self.overture and isinstance(errors[0], SourceError):
+                    raise errors[0]
                 raise SourceError(
-                    "Overpass прервал запрос. Попробуйте меньший город или другую категорию."
+                    "Не все каталоги ответили. Повторите поиск позже или откройте Google Карты."
                 )
-            places = [
-                company(e, city)
-                for e in result["elements"]
-                if e.get("tags", {}).get("name", "").strip()
-            ]
-            await self.cache.put(key, places, 1800)
+            places = merge_places(rows, city)
+            await self.cache.put(key, places, 300 if errors or pending else 1800)
             return places
+
+    async def open_places(self, city, query):
+        async with asyncio.timeout(40):
+            items = await self.overture.search(city, query)
+            return [foundation_company(item, city) for item in items]
+
+    async def osm_places(self, data, city):
+        result = await self.fetch_map(data)
+        if result.get("remark"):
+            raise SourceError("Overpass прервал запрос. Попробуйте другую категорию.")
+        return [
+            company(e, city)
+            for e in result["elements"]
+            if e.get("tags", {}).get("name", "").strip()
+        ]
 
     async def fetch_map(self, data):
         endpoints = [self.cfg.overpass]
@@ -246,7 +419,9 @@ class Sources:
         for endpoint in endpoints:
             await self.map_gate.wait(3)
             try:
-                response = await self.client.post(endpoint, data={"data": data})
+                response = await self.client.post(
+                    endpoint, data={"data": data}, timeout=10 if self.overture else 50
+                )
                 if response.status_code in (403, 429):
                     self.map_gate.pause()
                     raise SourceError("Overpass ограничил доступ. Повторите попытку позже.")
@@ -279,6 +454,8 @@ class Sources:
                 await self.cache.put(key, site, 86400)
         row.update(
             site=site,
-            status="Возможный сайт в DuckDuckGo" if site else "Сайт не найден в OSM и DuckDuckGo",
+            status="Возможный сайт в DuckDuckGo"
+            if site
+            else "Сайт не найден в каталогах и DuckDuckGo",
         )
         return True

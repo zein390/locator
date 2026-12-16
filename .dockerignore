@@ -4,6 +4,7 @@
 !backend/*.py
 backend/test_*.py
 !backend/requirements.lock
+!backend/CDLA-Permissive-2.0.txt
 !frontend/
 !frontend/package*.json
 !frontend/index.html

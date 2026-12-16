@@ -20,6 +20,7 @@ class Config:
     overpass: str = "https://overpass.private.coffee/api/interpreter"
     db: str = "locator.sqlite3"
     maximum: int = 1000
+    overture: bool = True
 
     @property
     def origin(self):
@@ -50,6 +51,8 @@ class Config:
             env("OVERPASS_URL", cls.overpass),
             env("DB_PATH", cls.db),
             int(env("MAX_RESULTS", "1000")),
+            env("OVERTURE_ENABLED", "true" if not env("OVERPASS_URL") else "false").lower()
+            == "true",
         )
         if not cfg.token or not admins or min(admins) < 1 or not cfg.contact or cfg.maximum < 1:
             raise ValueError("Проверьте BOT_TOKEN, ADMIN_IDS, OSM_CONTACT и MAX_RESULTS")

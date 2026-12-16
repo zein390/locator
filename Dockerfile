@@ -12,7 +12,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY backend/requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.lock && useradd --create-home locator && chown locator:locator /app
+RUN python -c "import pyarrow.parquet, pyarrow.compute"
 COPY backend/*.py ./
+COPY backend/CDLA-Permissive-2.0.txt ./
 COPY --from=web /build/dist ./web
 USER locator
 EXPOSE 8080

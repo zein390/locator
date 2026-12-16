@@ -117,6 +117,7 @@ def create_app(config=None, *, telegram=True):
     async def profile(uid: int = Depends(admin)):
         return dict(
             maximum=cfg.maximum,
+            overture=cfg.overture,
             autocomplete=cfg.autocomplete,
             working=pools[uid].summary(),
             job=jobs[uid].snapshot() if uid in jobs else None,

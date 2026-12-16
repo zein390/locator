@@ -4,12 +4,13 @@ import io
 import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 from aiogram.types import BufferedInputFile
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sources import Query, SourceError
 
@@ -18,9 +19,17 @@ COLUMNS = {
     "address": ("Адрес", 46),
     "phone": ("Телефон", 24),
     "site": ("Сайт", 38),
-    "links": ("Ссылки из OSM", 40),
+    "google": ("Google Карты", 24),
+    "route": ("Маршрут Google", 24),
+    "email": ("Электронная почта", 35),
+    "hours": ("Часы работы", 36),
+    "links": ("Ссылки и соцсети", 40),
     "status": ("Проверка", 38),
-    "map": ("Карта © OpenStreetMap contributors (ODbL)", 48),
+    "source": ("Источник", 34),
+    "map": ("Карта источника", 30),
+    "provider": ("Данные и лицензия", 60),
+    "lat": ("Широта", 16),
+    "lon": ("Долгота", 16),
 }
 
 
@@ -43,12 +52,41 @@ def exports(rows):
         cell = sheet.cell(1, i)
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="145D53")
-    for row in rows:
-        values = [clean(row[k]) for k in COLUMNS]
+    for i, row in enumerate(rows, 2):
+        values = [clean(row[k]) if row.get(k) is not None else "" for k in COLUMNS]
         sheet.append(values)
         writer.writerow(values)
+        for key, title in (
+            ("google", "Открыть в Google"),
+            ("route", "Проложить маршрут"),
+            ("map", "Открыть источник"),
+        ):
+            if row.get(key):
+                cell = sheet.cell(i, list(COLUMNS).index(key) + 1)
+                cell.value = title
+                cell.hyperlink = row[key]
+                cell.style = "Hyperlink"
+        if row.get("phone", "").startswith("+"):
+            sheet.cell(i, 3).value = values[2].removeprefix("'")
+        sheet.cell(i, 3).data_type = "s"
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
+    about = book.create_sheet("Источники")
+    about.column_dimensions["A"].width = 110
+    for text in [
+        "Поиск в Google Картах и маршрут открываются по ссылкам. Данные в таблицу поступают из открытых каталогов.",
+        "© OpenStreetMap contributors · ODbL · https://www.openstreetmap.org/copyright",
+        "Overture Maps Foundation · https://docs.overturemaps.org/attribution/",
+        "AllThePlaces · CC0 1.0 · https://creativecommons.org/publicdomain/zero/1.0/",
+        "Отбор, объединение записей и ссылки на карты выполнены приложением Локатор.",
+        *Path(__file__)
+        .with_name("CDLA-Permissive-2.0.txt")
+        .read_text(encoding="utf-8")
+        .splitlines(),
+    ]:
+        about.append([text])
+        about.cell(about.max_row, 1).alignment = Alignment(wrap_text=True)
+        about.row_dimensions[about.max_row].height = max(28, 17 * (len(text) // 84 + 1))
     binary = io.BytesIO()
     book.save(binary)
     return {"xlsx": binary.getvalue(), "csv": buf.getvalue().encode("utf-8-sig")}
@@ -65,6 +103,7 @@ class Job:
     total: int = 0
     missing: int = 0
     unknown: int = 0
+    catalogs: list[str] = field(default_factory=list)
     rows: list = field(default_factory=list)
     error: str = ""
     pending: set = field(default_factory=lambda: {"csv", "xlsx"})
@@ -84,6 +123,7 @@ class Job:
             total=self.total,
             missing=self.missing,
             unknown=self.unknown,
+            catalogs=self.catalogs,
             count=len(self.rows),
             rows=self.rows[offset : offset + 100],
             error=self.error,
@@ -99,6 +139,7 @@ class Job:
     async def scan(self, sources, pool):
         places = await sources.places(self.city, self.query)
         self.total = len(places)
+        self.catalogs = sorted({name for row in places for name in row["source"].split(" + ")})
         self.state = "search"
         todo = iter(places)
         q = self.query
@@ -160,7 +201,9 @@ class Job:
                         BufferedInputFile(data, filename=f"locator-{self.id[:8]}.{ext}"),
                         caption=f"{self.city['name']} · Строк: {len(self.rows)} · Без сайта: {self.missing}\n"
                         f"Не проверено: {self.unknown} · {'Готово' if final == 'done' else 'Частично'}\n"
-                        "© OpenStreetMap contributors · https://www.openstreetmap.org/copyright",
+                        "© OpenStreetMap contributors · https://www.openstreetmap.org/copyright\n"
+                        "Overture Maps · https://cdla.dev/permissive-2-0/ · CC0\n"
+                        "Ссылки на Google Карты есть в обеих таблицах.",
                     )
                     self.pending.discard(ext)
                 except Exception as exc:

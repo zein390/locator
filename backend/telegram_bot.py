@@ -26,8 +26,9 @@ def dispatcher(cfg):
         app = WebAppInfo(url=cfg.webapp)
         button = InlineKeyboardButton(text="Открыть Локатор", web_app=app)
         await message.answer(
-            "Локатор ищет заведения по данным OpenStreetMap. Выберите город, категорию и лимит. "
-            "Готовые таблицы Excel и CSV я пришлю сюда.",
+            "Локатор ищет заведения в Overture Maps и OpenStreetMap. "
+            "Выберите город, категорию и лимит. В карточках можно открыть Google Карты. "
+            "Таблицы Excel и CSV я пришлю сюда.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
         )
         await message.bot.set_chat_menu_button(
@@ -44,6 +45,7 @@ async def connect(bot: Bot, dp, cfg):
                 await bot.set_webhook(
                     cfg.public + "/telegram", secret_token=cfg.secret, allowed_updates=["message"]
                 )
+                logging.getLogger("uvicorn.error").info("Telegram webhook registered")
                 return
             await bot.delete_webhook()
             await dp.start_polling(

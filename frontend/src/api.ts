@@ -29,6 +29,11 @@ export type Place = {
   phone: string
   address: string
   map: string
+  google: string
+  route: string
+  email: string
+  hours: string
+  source: string
   site: string
   status: string
 }
@@ -41,15 +46,22 @@ export type Job = {
   checked: number
   missing: number
   unknown: number
+  catalogs: string[]
   rows: Place[]
   error: string
   undelivered: string[]
   query: { limit: number; category: string; niche: string; deep: boolean; only_missing: boolean }
 }
-export type Profile = { maximum: number; autocomplete: boolean; working: ProxyInfo[]; job: Job | null }
+export type Profile = {
+  maximum: number
+  autocomplete: boolean
+  working: ProxyInfo[]
+  job: Job | null
+  overture: boolean
+}
 const base = import.meta.env.VITE_API_URL?.replace(/\/+$/, '')
 export const offline = !tg?.initData
-  ? 'Для поиска откройте приложение через /start в Telegram.'
+  ? 'Для автоматического поиска и выгрузки откройте приложение через /start в Telegram.'
   : !base
     ? 'В сборке не задан VITE_API_URL.'
     : ''

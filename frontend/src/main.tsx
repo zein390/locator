@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   MapPin,
   MapPinned,
+  Navigation,
   Phone,
   Plus,
   Radar,
@@ -61,6 +62,57 @@ const labels: Record<string, string> = {
 const active = (job: Job | null) =>
   !!job && ['loading', 'search', 'stopping', 'sending'].includes(job.state)
 
+function MapLink({
+  url,
+  children,
+  className = 'link',
+}: {
+  url: string
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <a
+      className={className}
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => {
+        if (tg?.initData && tg.isVersionAtLeast('6.1')) {
+          e.preventDefault()
+          tg.openLink(url)
+        }
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+function GoogleSearch({ city, category, niche }: { city: string; category: string; niche: string }) {
+  const term =
+    category === 'custom'
+      ? niche.trim().replace(/^\w+=/, '').replaceAll('_', ' ')
+      : categories.find((c) => c[0] === category)?.[1]
+  const query = [term, city.trim()].filter(Boolean).join(', ')
+  const link = 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query })
+  const label = (
+    <>
+      <MapPinned size={20} />
+      Искать в Google Картах
+    </>
+  )
+  return term && city.trim() ? (
+    <MapLink className="secondary" url={link}>
+      {label}
+    </MapLink>
+  ) : (
+    <button className="secondary" disabled>
+      {label}
+    </button>
+  )
+}
+
 function App() {
   const [settings, showSettings] = useState(false)
   const [options, setOptions] = useState<Options>({ threads: 3, delay: 3, proxy: false })
@@ -68,6 +120,7 @@ function App() {
   const [checking, setChecking] = useState(false)
   const [maximum, setMax] = useState(1000)
   const [autocomplete, setAuto] = useState(false)
+  const [overture, setOverture] = useState(true)
   const [city, setCity] = useState<City | null>(null)
   const [text, setText] = useState('')
   const [focus, setFocus] = useState(false)
@@ -101,6 +154,7 @@ function App() {
       const data = await api<Profile>('me')
       setMax(data.maximum)
       setAuto(data.autocomplete)
+      setOverture(data.overture ?? true)
       setWorking(data.working)
       setOptions((prev) => ({ ...prev, proxy: !!data.working.length }))
       setJob(data.job)
@@ -313,8 +367,9 @@ function App() {
                 max={1}
               />
               <p className="muted">
-                В выборке: {job.count} из {job.query.limit} ·{' '}
-                {job.query.deep ? 'OSM + DuckDuckGo' : 'OpenStreetMap'}
+                В выборке: {job.count} из {job.query.limit}
+                {!!job.catalogs?.length && ' · ' + job.catalogs.join(' + ')}
+                {job.query.deep && ' · DuckDuckGo'}
               </p>
               {!!job.unknown && (
                 <p className="notice">
@@ -361,39 +416,59 @@ function App() {
                   </button>
                 </>
               )}
+              <GoogleSearch city={job.city} category={job.query.category} niche={job.query.niche} />
             </section>
-            <div className="cards grid gap-3 sm:grid-cols-2">
+            <div className="cards grid grid-cols-1 gap-3 sm:grid-cols-2">
               {job.rows.slice(0, visible).map((row) => {
-                const phone = row.phone.split(/[;,]/)[0].replace(/[^\d+]/g, '')
+                const number = row.phone.split(/[;,]/)[0].trim()
+                const phone = number.replace(/[^\d+]/g, '')
+                const email = row.email?.split(/[;,]/)[0].trim()
                 return (
                   <article className="panel" key={row.id}>
                     <h2>{row.name}</h2>
                     <p>{row.address}</p>
+                    {row.hours && <small>{row.hours}</small>}
                     <small>
-                      {row.status} {row.site}
+                      {row.status}{' '}
+                      {row.site && (
+                        <a
+                          className="underline"
+                          href={row.site}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {row.site}
+                        </a>
+                      )}
                     </small>
-                    <div className="flex flex-wrap gap-4 mt-auto pt-4">
+                    <small>
+                      <a className="underline" href={row.map} target="_blank" rel="noopener noreferrer">
+                        {row.source}
+                      </a>
+                    </small>
+                    {email && (
+                      <a className="link" href={'mailto:' + encodeURIComponent(email)}>
+                        {email}
+                      </a>
+                    )}
+                    <div className="mt-auto pt-2">
                       {phone ? (
                         <a className="link" href={'tel:' + phone}>
-                          <Phone size={15} /> Позвонить
+                          <Phone size={15} /> Позвонить · {number}
                         </a>
                       ) : (
                         <small>Нет телефона</small>
                       )}
-                      <a
-                        className="link"
-                        href={row.map}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => {
-                          if (tg?.initData) {
-                            e.preventDefault()
-                            tg.openLink(row.map)
-                          }
-                        }}
-                      >
-                        <MapPinned size={16} /> Открыть на карте
-                      </a>
+                      <div className="flex flex-wrap gap-x-4 gap-y-2 pt-3">
+                        <MapLink url={row.google}>
+                          <MapPinned size={16} />
+                          Google Карты
+                        </MapLink>
+                        <MapLink url={row.route}>
+                          <Navigation size={16} />
+                          Маршрут
+                        </MapLink>
+                      </div>
                     </div>
                   </article>
                 )
@@ -539,13 +614,13 @@ function App() {
                 <button aria-pressed={!deep} onClick={() => setDeep(false)}>
                   <Zap />
                   <span>
-                    Быстрый<small>Только карты OSM</small>
+                    Быстрый<small>{overture ? 'Overture + OSM' : 'OpenStreetMap'}</small>
                   </span>
                 </button>
                 <button aria-pressed={deep} onClick={() => setDeep(true)}>
                   <Globe />
                   <span>
-                    Глубокий<small>OSM + DuckDuckGo</small>
+                    Глубокий<small>+ DuckDuckGo</small>
                   </span>
                 </button>
               </div>
@@ -561,11 +636,22 @@ function App() {
               </span>
               <span className="switch" />
             </button>
-            <button className="primary" disabled={waiting || finding || checking} onClick={start}>
-              {waiting ? <LoaderCircle className="animate-spin" /> : <ScanSearch size={21} />}
-              {waiting ? 'Подключение…' : !connected && !offline ? 'Подключиться' : 'Начать поиск'}
-              <ArrowRight className="arrow" size={20} />
-            </button>
+            <div className="grid gap-3">
+              <button
+                className="primary"
+                disabled={!!offline || waiting || finding || checking}
+                onClick={start}
+              >
+                {waiting ? <LoaderCircle className="animate-spin" /> : <ScanSearch size={21} />}
+                {waiting ? 'Подключение…' : !connected && !offline ? 'Подключиться' : 'Начать поиск'}
+                <ArrowRight className="arrow" size={20} />
+              </button>
+              <GoogleSearch city={text} category={category} niche={niche} />
+              <small className="text-center">
+                Google Карты откроются отдельно. Фильтры и экспорт действуют для{' '}
+                {overture ? 'Overture Maps и OpenStreetMap' : 'OpenStreetMap'}.
+              </small>
+            </div>
           </section>
         ))}
       {(error || offline) && (
@@ -577,7 +663,16 @@ function App() {
         <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
           © OpenStreetMap contributors
         </a>{' '}
-        · ODbL
+        · ODbL{' '}
+        {overture && (
+          <>
+            {' '}
+            ·{' '}
+            <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noreferrer">
+              Overture Maps
+            </a>
+          </>
+        )}
       </footer>
     </main>
   )
